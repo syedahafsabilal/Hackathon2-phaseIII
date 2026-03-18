@@ -42,28 +42,48 @@ export interface TaskData {
   completed_at: string | null;
 }
 
-export async function register(name: string, email: string, password: string): Promise<AuthResponse> {
-  const res = await fetch(`${API_BASE_URL}/api/auth/register`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name, email, password }),
-  });
-  if (!res.ok) {
+async function parseErrorResponse(res: Response, fallback: string): Promise<string> {
+  try {
     const err = await res.json();
-    throw new Error(err.detail || 'Registration failed');
+    if (Array.isArray(err.detail)) {
+      return err.detail.map((d: { msg: string }) => d.msg).join(', ');
+    }
+    return err.detail || fallback;
+  } catch {
+    return `${fallback} (server error ${res.status})`;
+  }
+}
+
+export async function register(name: string, email: string, password: string): Promise<AuthResponse> {
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE_URL}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, email, password }),
+    });
+  } catch {
+    throw new Error('Cannot reach the server. Make sure the backend is running on port 8000.');
+  }
+  if (!res.ok) {
+    throw new Error(await parseErrorResponse(res, 'Registration failed'));
   }
   return res.json();
 }
 
 export async function login(email: string, password: string): Promise<AuthResponse> {
-  const res = await fetch(`${API_BASE_URL}/api/auth/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password }),
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE_URL}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password }),
+    });
+  } catch {
+    throw new Error('Cannot reach the server. Make sure the backend is running on port 8000.');
+  }
   if (!res.ok) {
-    const err = await res.json();
-    throw new Error(err.detail || 'Login failed');
+    throw new Error(await parseErrorResponse(res, 'Login failed'));
   }
   return res.json();
 }

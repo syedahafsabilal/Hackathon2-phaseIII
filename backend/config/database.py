@@ -39,7 +39,13 @@ def _fix_async_url(url: str) -> tuple[str, dict]:
 
 _db_url, _connect_args = _fix_async_url(settings.DATABASE_URL)
 
-engine = create_async_engine(_db_url, echo=False, connect_args=_connect_args)
+engine = create_async_engine(
+    _db_url,
+    echo=False,
+    connect_args=_connect_args,
+    pool_pre_ping=True,
+    pool_recycle=300,
+)
 
 async_session = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 

@@ -3,7 +3,8 @@ import type { Metadata } from 'next';
 import { Inter } from 'next/font/google';
 import { AuthProvider } from '../context/auth-context';
 import { TaskProvider } from '../context/task-context';
-import UniversalBackground from '../components/layout/UniversalBackground'; // import it back
+import UniversalBackground from '../components/layout/UniversalBackground';
+import FloatingChatButtons from '../components/chat/FloatingChatButtons';
 
 const inter = Inter({ subsets: ['latin'] });
 
@@ -32,6 +33,7 @@ export default function RootLayout({
         <AuthProvider>
           <TaskProvider>
             <div className="relative z-10 w-full">{children}</div>
+            <FloatingChatButtons />
           </TaskProvider>
         </AuthProvider>
       </body>

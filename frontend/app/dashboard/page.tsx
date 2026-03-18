@@ -6,7 +6,7 @@ import { Textarea } from '../../components/ui/Textarea';
 import { Button } from '../../components/ui/Button';
 import { LoadingSpinner } from '../../components/ui/LoadingSpinner';
 import { UserGreeting } from '../../components/dashboard/UserGreeting';
-import { useState } from 'react';
+import { useState, useRef, useCallback } from 'react';
 import { useTasks } from '../../context/task-context';
 import { validateTask } from '../../lib/validations';
 
@@ -16,6 +16,64 @@ export default function DashboardPage() {
   const [formData, setFormData] = useState({ title: '', description: '' });
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // ── Voice command state ──
+  const [isListening, setIsListening] = useState(false);
+  const [voiceHint, setVoiceHint] = useState('');
+  const recognitionRef = useRef<any>(null);
+
+  const startVoice = useCallback(() => {
+    const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SR) {
+      setVoiceHint('Voice not supported — please use Chrome.');
+      setTimeout(() => setVoiceHint(''), 3000);
+      return;
+    }
+
+    // Toggle off if already listening
+    if (recognitionRef.current) {
+      recognitionRef.current.stop();
+      return;
+    }
+
+    const rec = new SR();
+    rec.lang = 'en-US';
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+
+    rec.onstart = () => {
+      setIsListening(true);
+      setVoiceHint('🎤 Listening… say "add [task name]"');
+    };
+    rec.onend = () => {
+      setIsListening(false);
+      recognitionRef.current = null;
+      setTimeout(() => setVoiceHint(''), 2500);
+    };
+    rec.onerror = () => {
+      setIsListening(false);
+      recognitionRef.current = null;
+      setVoiceHint('Could not hear. Try again.');
+      setTimeout(() => setVoiceHint(''), 2500);
+    };
+    rec.onresult = (event: any) => {
+      const transcript: string = event.results[0][0].transcript.trim();
+      setVoiceHint(`Heard: "${transcript}"`);
+      // Match "add [task name]" / "create [task name]" / "new task [name]"
+      const m = transcript.match(/^(?:add|create|new\s+task)\s+(.+)$/i);
+      if (m) {
+        const title = m[1].trim();
+        setFormData(prev => ({ ...prev, title }));
+        setIsFormOpen(true);
+        setVoiceHint(`✅ Task title set to "${title}"`);
+      } else {
+        setVoiceHint('Say "add [task name]" to create a task.');
+      }
+    };
+
+    recognitionRef.current = rec;
+    rec.start();
+  }, []);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     const { name, value } = e.target;
@@ -124,6 +182,38 @@ export default function DashboardPage() {
               </p>
             </div>
           </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }} onClick={e => e.stopPropagation()}>
+            {/* Voice command button */}
+            <style>{`
+              @keyframes micPulse{0%,100%{box-shadow:0 0 0 0 rgba(239,68,68,.6)}50%{box-shadow:0 0 0 8px rgba(239,68,68,0)}}
+              .mic-btn:hover{box-shadow:0 0 16px rgba(56,189,248,.5) !important;transform:scale(1.08)}
+            `}</style>
+            <button
+              className="mic-btn"
+              onClick={startVoice}
+              title='Say "add [task name]"'
+              style={{
+                width: '36px', height: '36px', borderRadius: '10px',
+                background: isListening
+                  ? 'linear-gradient(135deg,rgba(185,28,28,.6) 0%,rgba(239,68,68,.45) 100%)'
+                  : 'linear-gradient(135deg,rgba(15,27,76,.7) 0%,rgba(30,58,138,.5) 100%)',
+                border: isListening
+                  ? '1px solid rgba(252,165,165,.5)'
+                  : '1px solid rgba(59,130,246,.3)',
+                boxShadow: isListening
+                  ? '0 0 0 0 rgba(239,68,68,.6)'
+                  : '0 0 10px rgba(37,99,235,.2)',
+                animation: isListening ? 'micPulse 1s ease-in-out infinite' : 'none',
+                cursor: 'pointer',
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                fontSize: '16px', transition: 'all .2s',
+              }}
+            >
+              {isListening ? '🔴' : '🎤'}
+            </button>
+          </div>
+
           <span style={{
             color: 'rgba(147,197,253,0.6)', fontSize: '14px',
             transform: isFormOpen ? 'rotate(180deg)' : 'rotate(0deg)',
@@ -133,6 +223,20 @@ export default function DashboardPage() {
             ▼
           </span>
         </div>
+
+        {/* Voice hint banner */}
+        {voiceHint && (
+          <div style={{
+            margin: '0 28px 12px',
+            padding: '8px 14px', borderRadius: '10px',
+            background: 'linear-gradient(135deg,rgba(10,18,50,.8) 0%,rgba(15,27,76,.6) 100%)',
+            border: '1px solid rgba(59,130,246,.2)',
+            color: 'rgba(147,197,253,.9)', fontSize: '12.5px', fontWeight: 500,
+            display: 'flex', alignItems: 'center', gap: '6px',
+          }}>
+            {voiceHint}
+          </div>
+        )}
 
         {/* Collapsible Form */}
         {isFormOpen && (

@@ -194,7 +194,7 @@ export default function ChatPage() {
         {/* Centered nav links */}
         <div style={{
           position: 'absolute', left: '50%', transform: 'translateX(-50%)',
-          display: 'flex', alignItems: 'center', gap: '2rem',
+          display: 'flex', alignItems: 'center', gap: '1.5rem',
         }}>
           {[{ label: 'Dashboard', href: '/dashboard' }, { label: 'AI Chat', href: '/chat' }].map(({ label, href }) => (
             <Link
@@ -212,6 +212,36 @@ export default function ChatPage() {
               {label}
             </Link>
           ))}
+          {/* Urdu Chat button */}
+          <button
+            onClick={() => window.dispatchEvent(new CustomEvent('openUrduChat'))}
+            style={{
+              padding: '0.42rem 1rem',
+              borderRadius: '10px',
+              background: 'linear-gradient(135deg,rgba(72,20,108,.55) 0%,rgba(109,40,217,.4) 100%)',
+              border: '1px solid rgba(196,181,253,.3)',
+              color: 'rgba(221,214,254,.9)',
+              fontSize: '0.88rem',
+              fontWeight: 700,
+              cursor: 'pointer',
+              letterSpacing: '0.03em',
+              boxShadow: '0 0 10px rgba(139,92,246,.2)',
+              transition: 'all 0.22s ease',
+              whiteSpace: 'nowrap',
+            }}
+            onMouseEnter={e => {
+              (e.currentTarget as HTMLButtonElement).style.background = 'linear-gradient(135deg,rgba(109,40,217,.75) 0%,rgba(124,58,237,.6) 100%)';
+              (e.currentTarget as HTMLButtonElement).style.boxShadow = '0 0 18px rgba(139,92,246,.5)';
+              (e.currentTarget as HTMLButtonElement).style.color = '#ede9fe';
+            }}
+            onMouseLeave={e => {
+              (e.currentTarget as HTMLButtonElement).style.background = 'linear-gradient(135deg,rgba(72,20,108,.55) 0%,rgba(109,40,217,.4) 100%)';
+              (e.currentTarget as HTMLButtonElement).style.boxShadow = '0 0 10px rgba(139,92,246,.2)';
+              (e.currentTarget as HTMLButtonElement).style.color = 'rgba(221,214,254,.9)';
+            }}
+          >
+            🇵🇰 اردو چیٹ
+          </button>
         </div>
 
         {/* Right side: Clear All Chat + Logout */}

@@ -13,7 +13,9 @@ Fallback behaviour when Gemini is unavailable:
 """
 
 import logging
+import re
 import uuid
+from dataclasses import dataclass
 from typing import Optional
 
 import google.genai as genai
@@ -75,11 +77,112 @@ _GREETING_WORDS = {"hi", "hello", "hey", "howdy", "greetings", "hiya", "sup", "y
 # Message shown when AI is down and the request isn't a known simple command
 _AI_UNAVAILABLE_MSG = (
     "Sorry, I can't reach the AI service right now. Please try again in a moment.\n\n"
-    "While the AI is unavailable, you can still use these direct commands:\n"
-    "• \"list tasks\" or \"show my tasks\" — see all your tasks\n"
-    "• \"add task: <title>\" — create a new task\n"
-    "• \"delete task: <title>\" or \"remove task: <title>\" — delete a task\n"
-    "• \"complete task: <title>\" or \"done task: <title>\" — mark a task as done"
+    "While the AI is unavailable you can still use natural language:\n"
+    "• \"Add a task to buy groceries\" — create a task\n"
+    "• \"Show me all my tasks\" — list all tasks\n"
+    "• \"What's pending?\" — list pending tasks\n"
+    "• \"What have I completed?\" — list completed tasks\n"
+    "• \"Mark task 3 as complete\" — complete by number\n"
+    "• \"Delete the meeting task\" — delete by title\n"
+    "• \"Change task 1 to 'Call mom tonight'\" — rename a task\n"
+    "• \"I need to remember to pay bills\" — quick-add a task"
+)
+
+# Urdu command keywords
+_URDU_ADD_KEYWORD = "شامل کریں"
+_URDU_LIST_KEYWORDS = ["فہرست دکھائیں", "کام دکھائیں", "میرے کام دکھائیں", "فہرست", "میرے کام"]
+_URDU_DELETE_KEYWORD = "حذف کریں"
+_URDU_COMPLETE_KEYWORD = "مکمل کریں"
+
+# ---------------------------------------------------------------------------
+# Natural-language intent engine
+# ---------------------------------------------------------------------------
+
+@dataclass
+class _Intent:
+    action: str                    # add | list | complete | delete | update | greet | unknown
+    title: Optional[str] = None    # for add / delete-by-title / complete-by-title
+    task_number: Optional[int] = None   # 1-based task index
+    new_title: Optional[str] = None     # for update
+    status_filter: str = "all"     # list filter: all | pending | completed
+
+
+# --- ADD ---
+_RE_ADD: list[re.Pattern] = [
+    re.compile(r"(?:add|create|make)\s+(?:a\s+)?task\s+to\s+(.+)", re.I),
+    re.compile(r"(?:add|create)\s+(?:a\s+)?(?:new\s+)?task[:\s]\s*(.+)", re.I),
+    re.compile(r"new\s+task[:\s]\s*(.+)", re.I),
+    re.compile(r"i\s+need\s+to\s+remember\s+to\s+(.+)", re.I),
+    re.compile(r"remind\s+me\s+to\s+(.+)", re.I),
+    re.compile(r"remember\s+to\s+(.+)", re.I),
+    re.compile(r"make\s+a\s+(?:note|reminder)\s+(?:to\s+|that\s+)?(.+)", re.I),
+    re.compile(r"don'?t\s+(?:let\s+me\s+)?forget\s+to\s+(.+)", re.I),
+    re.compile(r"i\s+(?:should|must|have\s+to)\s+(.+)", re.I),
+]
+
+# --- LIST all ---
+_RE_LIST_ALL: list[re.Pattern] = [
+    re.compile(r"(?:show|list|see|view|get|display)\s+(?:me\s+)?(?:all\s+)?(?:my\s+)?tasks?", re.I),
+    re.compile(r"what(?:'?s|\s+are)\s+(?:all\s+)?(?:my\s+)?tasks?", re.I),
+    re.compile(r"(?:my\s+)?task\s+list", re.I),
+    re.compile(r"^(?:all\s+)?tasks?\s*[?]?$", re.I),
+]
+
+# --- LIST pending ---
+_RE_LIST_PENDING: list[re.Pattern] = [
+    re.compile(r"(?:what'?s|what\s+is|show(?:\s+me)?|list|see)\s+pending", re.I),
+    re.compile(r"pending\s+tasks?", re.I),
+    re.compile(r"what.*(?:haven'?t|have\s+not|still\s+haven'?t).*(?:done|finished|completed)", re.I),
+    re.compile(r"(?:unfinished|incomplete|outstanding)\s+tasks?", re.I),
+    re.compile(r"what.*(?:to\s+do|left\s+to\s+do)", re.I),
+    re.compile(r"what.*(?:still\s+)?(?:need|needs)\s+to\s+be\s+done", re.I),
+]
+
+# --- LIST completed ---
+_RE_LIST_COMPLETED: list[re.Pattern] = [
+    re.compile(r"(?:show|list|see|what(?:'?s|\s+are))\s+(?:my\s+)?completed\s+tasks?", re.I),
+    re.compile(r"what\s+(?:have\s+i|i'?ve)\s+completed", re.I),
+    re.compile(r"what\s+(?:have\s+i|i'?ve)\s+(?:finished|done)", re.I),
+    re.compile(r"completed\s+tasks?", re.I),
+    re.compile(r"finished\s+tasks?", re.I),
+]
+
+# --- COMPLETE by number: "mark task 3 as complete" ---
+_RE_COMPLETE_NUM = re.compile(
+    r"(?:mark|complete|finish|tick\s+off|check\s+off)\s+task\s+[#]?(\d+)"
+    r"(?:\s+as\s+(?:complete|done|finished))?",
+    re.I,
+)
+
+# --- COMPLETE by title: "mark buy groceries as done" ---
+_RE_COMPLETE_TITLE: list[re.Pattern] = [
+    re.compile(r"(?:mark|complete|finish)\s+['\"]?(.+?)['\"]?\s+as\s+(?:complete|done|finished)", re.I),
+    re.compile(r"(?:mark|complete|finish)\s+(?:the\s+)?['\"]?(.+?)['\"]?\s+task\s*(?:as\s+(?:complete|done))?$", re.I),
+]
+
+# --- DELETE by number: "delete task 2" ---
+_RE_DELETE_NUM = re.compile(
+    r"(?:delete|remove|cancel|drop)\s+task\s+[#]?(\d+)",
+    re.I,
+)
+
+# --- DELETE by title ---
+_RE_DELETE_TITLE: list[re.Pattern] = [
+    re.compile(r"(?:delete|remove|cancel|drop)\s+(?:the\s+)?['\"]?(.+?)['\"]?\s+task\s*$", re.I),
+    re.compile(r"(?:delete|remove|cancel|drop)\s+task[:\s]\s*(.+)", re.I),
+    re.compile(r"(?:delete|remove|cancel|drop)\s+['\"]?(.+?)['\"]?\s*$", re.I),
+]
+
+# --- UPDATE by number: "change task 1 to 'Call mom tonight'" ---
+_RE_UPDATE_NUM = re.compile(
+    r"(?:change|update|rename|edit)\s+task\s+[#]?(\d+)\s+to\s+['\"]?(.+?)['\"]?\s*$",
+    re.I,
+)
+
+# --- UPDATE by title: "change buy groceries to buy milk" ---
+_RE_UPDATE_TITLE = re.compile(
+    r"(?:change|update|rename|edit)\s+['\"]?(.+?)['\"]?\s+to\s+['\"]?(.+?)['\"]?\s*$",
+    re.I,
 )
 
 # Gemini function declarations for the 5 MCP tools
@@ -211,76 +314,318 @@ async def _find_task_id_by_title(user_id: str, title: str) -> Optional[str]:
         return None
 
 
+def _clean_title(raw: str) -> str:
+    """Strip surrounding quotes/whitespace and capitalise the first letter."""
+    title = raw.strip().strip("'\"").strip()
+    return title[0].upper() + title[1:] if title else title
+
+
+async def _list_tasks_with_status(user_id: str, status: str) -> str:
+    """List tasks optionally filtered by 'all', 'pending', or 'completed'."""
+    try:
+        uid = uuid.UUID(user_id)
+        async with async_session() as db:
+            tasks = await task_service.list_tasks(db, uid)
+        if status == "pending":
+            tasks = [t for t in tasks if not t.is_completed]
+            header = "Your pending tasks"
+            empty = "No pending tasks — you're all caught up! 🎉"
+        elif status == "completed":
+            tasks = [t for t in tasks if t.is_completed]
+            header = "Your completed tasks"
+            empty = "You haven't completed any tasks yet."
+        else:
+            header = "Your tasks"
+            empty = "You have no tasks yet. Try: \"Add a task to buy groceries\""
+        if not tasks:
+            return empty
+        lines = []
+        for i, t in enumerate(tasks, 1):
+            icon = "✅" if t.is_completed else "⏳"
+            desc = f" — {t.description}" if t.description else ""
+            lines.append(f"{i}. {icon} {t.title}{desc}")
+        return f"{header} ({len(tasks)}):\n" + "\n".join(lines)
+    except Exception as e:
+        logger.error("Error listing tasks with filter %r: %s", status, e)
+        return "Error fetching tasks."
+
+
+async def _find_task_by_number(user_id: str, number: int) -> Optional[str]:
+    """Return the task UUID for the Nth task (1-based) in the user's list."""
+    try:
+        uid = uuid.UUID(user_id)
+        async with async_session() as db:
+            tasks = await task_service.list_tasks(db, uid)
+        if 1 <= number <= len(tasks):
+            return str(tasks[number - 1].id)
+        return None
+    except Exception as e:
+        logger.error("Error finding task by number %d: %s", number, e)
+        return None
+
+
+def _parse_nl_intent(text: str) -> Optional[_Intent]:
+    """
+    Parse a natural-language message into an _Intent.
+    Returns None if no pattern matches (let Gemini handle it).
+
+    Order matters: more-specific patterns are tried before general ones.
+    """
+    t = text.strip()
+
+    # --- greeting ---
+    if _is_greeting(t):
+        return _Intent(action="greet")
+
+    # --- list completed (before generic list-all) ---
+    if any(p.search(t) for p in _RE_LIST_COMPLETED):
+        return _Intent(action="list", status_filter="completed")
+
+    # --- list pending ---
+    if any(p.search(t) for p in _RE_LIST_PENDING):
+        return _Intent(action="list", status_filter="pending")
+
+    # --- list all ---
+    if any(p.search(t) for p in _RE_LIST_ALL):
+        return _Intent(action="list", status_filter="all")
+
+    # --- complete by number ---
+    m = _RE_COMPLETE_NUM.search(t)
+    if m:
+        return _Intent(action="complete", task_number=int(m.group(1)))
+
+    # --- complete by title ---
+    for p in _RE_COMPLETE_TITLE:
+        m = p.search(t)
+        if m:
+            return _Intent(action="complete", title=_clean_title(m.group(1)))
+
+    # --- delete by number ---
+    m = _RE_DELETE_NUM.search(t)
+    if m:
+        return _Intent(action="delete", task_number=int(m.group(1)))
+
+    # --- delete by title ---
+    for p in _RE_DELETE_TITLE:
+        m = p.search(t)
+        if m:
+            candidate = _clean_title(m.group(1))
+            # Avoid mis-classifying "delete task 3" (already handled above)
+            if not candidate.isdigit():
+                return _Intent(action="delete", title=candidate)
+
+    # --- update by number ---
+    m = _RE_UPDATE_NUM.search(t)
+    if m:
+        return _Intent(action="update", task_number=int(m.group(1)), new_title=_clean_title(m.group(2)))
+
+    # --- update by title ---
+    m = _RE_UPDATE_TITLE.search(t)
+    if m:
+        return _Intent(action="update", title=_clean_title(m.group(1)), new_title=_clean_title(m.group(2)))
+
+    # --- add (last, to avoid false positives) ---
+    for p in _RE_ADD:
+        m = p.search(t)
+        if m:
+            return _Intent(action="add", title=_clean_title(m.group(1)))
+
+    return None
+
+
+async def _execute_nl_intent(intent: _Intent, user_id: str) -> str:
+    """Dispatch an _Intent to the appropriate tool and return a response string."""
+    action = intent.action
+
+    if action == "greet":
+        return (
+            "Hi! I'm your task assistant 👋\n"
+            "Try:\n"
+            "• \"Add a task to buy groceries\"\n"
+            "• \"Show me all my tasks\"\n"
+            "• \"What's pending?\"\n"
+            "• \"Mark task 3 as complete\"\n"
+            "• \"Delete the meeting task\"\n"
+            "• \"Change task 1 to 'Call mom tonight'\""
+        )
+
+    if action == "list":
+        logger.info("NL intent: list_tasks status=%r", intent.status_filter)
+        return await _list_tasks_with_status(user_id, intent.status_filter)
+
+    if action == "add":
+        title = intent.title or ""
+        if not title:
+            return "What would you like to name the task?"
+        logger.info("NL intent: add_task title=%r", title)
+        result = await _execute_tool("add_task", {"user_id": user_id, "title": title})
+        if result.startswith("Task created:"):
+            return f"✅ Task added: \"{title}\""
+        return result
+
+    if action == "complete":
+        task_id: Optional[str] = None
+        label = ""
+        if intent.task_number is not None:
+            task_id = await _find_task_by_number(user_id, intent.task_number)
+            label = f"task #{intent.task_number}"
+            if task_id is None:
+                return f"I couldn't find task #{intent.task_number}. Type \"show my tasks\" to see the list."
+        elif intent.title:
+            task_id = await _find_task_id_by_title(user_id, intent.title)
+            label = f"\"{intent.title}\""
+            if task_id is None:
+                return f"I couldn't find a task matching \"{intent.title}\". Type \"show my tasks\" to see the list."
+        else:
+            return "Which task should I mark as complete? Try \"Mark task 3 as complete\"."
+        logger.info("NL intent: complete_task task_id=%s", task_id)
+        result = await _execute_tool("complete_task", {"user_id": user_id, "task_id": task_id})
+        if result.startswith("Task completed:"):
+            return f"✅ Marked {label} as complete!"
+        return result
+
+    if action == "delete":
+        task_id = None
+        label = ""
+        if intent.task_number is not None:
+            task_id = await _find_task_by_number(user_id, intent.task_number)
+            label = f"task #{intent.task_number}"
+            if task_id is None:
+                return f"I couldn't find task #{intent.task_number}. Type \"show my tasks\" to see the list."
+        elif intent.title:
+            task_id = await _find_task_id_by_title(user_id, intent.title)
+            label = f"\"{intent.title}\""
+            if task_id is None:
+                return f"I couldn't find a task matching \"{intent.title}\". Type \"show my tasks\" to see the list."
+        else:
+            return "Which task should I delete? Try \"Delete the meeting task\"."
+        logger.info("NL intent: delete_task task_id=%s", task_id)
+        result = await _execute_tool("delete_task", {"user_id": user_id, "task_id": task_id})
+        if "deleted successfully" in result:
+            return f"🗑️ Deleted {label}."
+        return result
+
+    if action == "update":
+        task_id = None
+        label = ""
+        if intent.task_number is not None:
+            task_id = await _find_task_by_number(user_id, intent.task_number)
+            label = f"task #{intent.task_number}"
+            if task_id is None:
+                return f"I couldn't find task #{intent.task_number}. Type \"show my tasks\" to see the list."
+        elif intent.title:
+            task_id = await _find_task_id_by_title(user_id, intent.title)
+            label = f"\"{intent.title}\""
+            if task_id is None:
+                return f"I couldn't find a task matching \"{intent.title}\". Type \"show my tasks\" to see the list."
+        else:
+            return "Which task should I update? Try \"Change task 1 to 'New title'\"."
+        if not intent.new_title:
+            return "What should I rename it to?"
+        logger.info("NL intent: update_task task_id=%s new_title=%r", task_id, intent.new_title)
+        result = await _execute_tool("update_task", {"user_id": user_id, "task_id": task_id, "title": intent.new_title})
+        if result.startswith("Task updated:"):
+            return f"✏️ Renamed {label} to \"{intent.new_title}\"."
+        return result
+
+    return _AI_UNAVAILABLE_MSG
+
+
+def _strip_urdu_mode_prefix(message: str) -> str:
+    """Strip the '[URDU MODE: ...] ' prefix added by the frontend, if present."""
+    if message.startswith("[URDU MODE:"):
+        end = message.find("]")
+        if end != -1:
+            return message[end + 1:].strip()
+    return message
+
+
+async def _try_urdu_command(message: str, user_id: str) -> Optional[str]:
+    """
+    Detect and execute Urdu task commands directly without calling the AI API.
+
+    Supported patterns:
+    - "<title> شامل کریں"           → add task
+    - "فہرست دکھائیں" / "کام دکھائیں" → list tasks
+    - "کام حذف کریں: <title>"       → delete task by title
+    - "کام مکمل کریں: <title>"      → complete task by title
+
+    Returns the response string if a command was matched, or None otherwise.
+    """
+    text = _strip_urdu_mode_prefix(message).strip()
+
+    # --- list tasks ---
+    if any(kw in text for kw in _URDU_LIST_KEYWORDS):
+        logger.info("Urdu command: list_tasks")
+        result = await _execute_tool("list_tasks", {"user_id": user_id})
+        # Wrap in Urdu framing if the result is English
+        if result.startswith("Your tasks:"):
+            result = "آپ کے کام:\n" + result[len("Your tasks:"):].strip()
+        elif result.startswith("You have no tasks"):
+            result = "آپ کے پاس ابھی کوئی کام نہیں ہے۔ کیا آپ ایک نیا کام شامل کرنا چاہتے ہیں؟"
+        return result
+
+    # --- add task: "<title> شامل کریں" ---
+    if _URDU_ADD_KEYWORD in text:
+        title = text.replace(_URDU_ADD_KEYWORD, "").strip()
+        if title:
+            logger.info("Urdu command: add_task title=%r", title)
+            result = await _execute_tool("add_task", {"user_id": user_id, "title": title})
+            if result.startswith("Task created:"):
+                task_title = title
+                return f"کام شامل کر دیا گیا: '{task_title}' ✅"
+            return result
+
+    # --- delete task: "کام حذف کریں: <title>" ---
+    if _URDU_DELETE_KEYWORD in text:
+        colon_idx = text.find(":")
+        if colon_idx != -1:
+            title = text[colon_idx + 1:].strip()
+        else:
+            title = text.replace("کام حذف کریں", "").replace(_URDU_DELETE_KEYWORD, "").strip()
+        if title:
+            logger.info("Urdu command: delete_task title=%r", title)
+            task_id = await _find_task_id_by_title(user_id, title)
+            if task_id is None:
+                return f"مجھے \"{title}\" نام کا کوئی کام نہیں ملا۔ اپنے کام دیکھنے کے لیے \"کام دکھائیں\" لکھیں۔"
+            result = await _execute_tool("delete_task", {"user_id": user_id, "task_id": task_id})
+            if "deleted successfully" in result:
+                return f"کام حذف کر دیا گیا: '{title}' 🗑️"
+            return result
+
+    # --- complete task: "کام مکمل کریں: <title>" ---
+    if _URDU_COMPLETE_KEYWORD in text:
+        colon_idx = text.find(":")
+        if colon_idx != -1:
+            title = text[colon_idx + 1:].strip()
+        else:
+            title = text.replace("کام مکمل کریں", "").replace(_URDU_COMPLETE_KEYWORD, "").strip()
+        if title:
+            logger.info("Urdu command: complete_task title=%r", title)
+            task_id = await _find_task_id_by_title(user_id, title)
+            if task_id is None:
+                return f"مجھے \"{title}\" نام کا کوئی کام نہیں ملا۔ اپنے کام دیکھنے کے لیے \"کام دکھائیں\" لکھیں۔"
+            result = await _execute_tool("complete_task", {"user_id": user_id, "task_id": task_id})
+            if result.startswith("Task completed:"):
+                return f"کام مکمل ہو گیا: '{title}' ✅"
+            return result
+
+    return None
+
+
 async def _fallback_response(message: str, user_id: str) -> str:
     """
     Handle a request without calling Gemini.
-
-    Covers:
-    - Simple greetings
-    - List-tasks requests (keyword based)
-    - Add-task requests in the form "add task: <title>" or "add task <title>"
-    - Delete-task requests in the form "delete task: <title>" or "remove task <title>"
-    - Complete-task requests in the form "complete task: <title>" or "done task <title>"
-    - Everything else: a helpful "service unavailable" message
+    Uses the NL intent engine; falls back to the service-unavailable message
+    only when no intent is recognised.
     """
-    msg_lower = message.lower().strip()
+    # Strip URDU MODE prefix before parsing
+    clean = _strip_urdu_mode_prefix(message)
+    intent = _parse_nl_intent(clean)
+    if intent is not None and intent.action != "unknown":
+        logger.info("Fallback NL intent: action=%s", intent.action)
+        return await _execute_nl_intent(intent, user_id)
 
-    # --- greeting ---
-    if _is_greeting(message):
-        logger.info("Fallback: greeting detected, returning canned response")
-        return (
-            "Hi! I'm your task assistant. "
-            "I can help you manage your tasks. "
-            "The AI service is currently unavailable, but you can still:\n"
-            "• Type \"list tasks\" to see your tasks\n"
-            "• Type \"add task: <title>\" to add a new task\n"
-            "• Type \"delete task: <title>\" to delete a task\n"
-            "• Type \"complete task: <title>\" to mark a task done"
-        )
-
-    # --- list tasks ---
-    list_keywords = ["list tasks", "show tasks", "show my tasks", "list my tasks",
-                     "what are my tasks", "see my tasks", "view tasks", "get tasks"]
-    if any(kw in msg_lower for kw in list_keywords):
-        logger.info("Fallback: list_tasks detected, calling tool directly")
-        return await _execute_tool("list_tasks", {"user_id": user_id})
-
-    # --- add task ---
-    add_prefixes = ["add task:", "add task ", "create task:", "create task ",
-                    "new task:", "new task "]
-    for prefix in add_prefixes:
-        if msg_lower.startswith(prefix):
-            title = message[len(prefix):].strip()
-            if title:
-                logger.info("Fallback: add_task detected, title=%r", title)
-                return await _execute_tool("add_task", {"user_id": user_id, "title": title})
-
-    # --- delete task ---
-    delete_prefixes = ["delete task:", "delete task ", "remove task:", "remove task "]
-    for prefix in delete_prefixes:
-        if msg_lower.startswith(prefix):
-            title = message[len(prefix):].strip()
-            if title:
-                logger.info("Fallback: delete_task detected, title=%r", title)
-                task_id = await _find_task_id_by_title(user_id, title)
-                if task_id is None:
-                    return f"I couldn't find a task matching \"{title}\". Type \"list tasks\" to see your tasks."
-                return await _execute_tool("delete_task", {"user_id": user_id, "task_id": task_id})
-
-    # --- complete task ---
-    complete_prefixes = ["complete task:", "complete task ", "done task:", "done task ",
-                         "finish task:", "finish task ", "mark done:", "mark done "]
-    for prefix in complete_prefixes:
-        if msg_lower.startswith(prefix):
-            title = message[len(prefix):].strip()
-            if title:
-                logger.info("Fallback: complete_task detected, title=%r", title)
-                task_id = await _find_task_id_by_title(user_id, title)
-                if task_id is None:
-                    return f"I couldn't find a task matching \"{title}\". Type \"list tasks\" to see your tasks."
-                return await _execute_tool("complete_task", {"user_id": user_id, "task_id": task_id})
-
-    # --- everything else ---
     logger.info("Fallback: unrecognized request, returning service-unavailable message")
     return _AI_UNAVAILABLE_MSG
 
@@ -328,6 +673,26 @@ async def run_agent(messages: list[dict], user_id: str) -> str:
         The agent's response text
     """
     # ------------------------------------------------------------------ #
+    # 0. Short-circuit: handle recognised commands without AI            #
+    #    Priority: Urdu commands → NL intent engine                     #
+    # ------------------------------------------------------------------ #
+    last_user_msg = next(
+        (m["content"] for m in reversed(messages) if m["role"] == "user"), ""
+    )
+
+    # Urdu commands
+    urdu_result = await _try_urdu_command(last_user_msg, user_id)
+    if urdu_result is not None:
+        return urdu_result
+
+    # English NL intent (regex-based, no AI needed)
+    clean_msg = _strip_urdu_mode_prefix(last_user_msg)
+    nl_intent = _parse_nl_intent(clean_msg)
+    if nl_intent is not None and nl_intent.action != "unknown":
+        logger.info("NL intent matched (pre-Gemini): action=%s", nl_intent.action)
+        return await _execute_nl_intent(nl_intent, user_id)
+
+    # ------------------------------------------------------------------ #
     # 1. Validate API key before touching Gemini                          #
     # ------------------------------------------------------------------ #
     api_key = settings.google_api_key  # GOOGLE_API_KEY preferred, GEMINI_API_KEY as fallback
@@ -335,9 +700,6 @@ async def run_agent(messages: list[dict], user_id: str) -> str:
         logger.error(
             "No Gemini API key configured. "
             "Set GOOGLE_API_KEY (or GEMINI_API_KEY) in backend/.env and restart."
-        )
-        last_user_msg = next(
-            (m["content"] for m in reversed(messages) if m["role"] == "user"), ""
         )
         return await _fallback_response(last_user_msg, user_id)
 
@@ -379,10 +741,6 @@ async def run_agent(messages: list[dict], user_id: str) -> str:
                     "I've completed the requested actions, but I'm having trouble generating "
                     "a full response right now. Please check your task list to confirm the changes."
                 )
-            # Use the last user message for fallback keyword matching
-            last_user_msg = next(
-                (m["content"] for m in reversed(messages) if m["role"] == "user"), ""
-            )
             return await _fallback_response(last_user_msg, user_id)
 
         logger.info("Gemini response received: iteration=%d", iteration)
